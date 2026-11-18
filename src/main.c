@@ -283,7 +283,7 @@ int main(void)
             }
 
             /* 1. Пробуждение по кнопке: восстанавливаем периферию */
-            if (ws == WS_BUTTON && is_sleep_mode)
+            if ((ws == WS_BUTTON || ws == WS_UART) && is_sleep_mode)
             {
                 /* При активном AUX AWU не обезоруживаем: вооружённое окно
                  * переживает STANDBY+SystemInit (как OFF-маяк при owner
@@ -305,9 +305,16 @@ int main(void)
                 is_sleep_mode = false;
                 need_sleep = false;
                 wake_i2c();
-                stop_aux_if(IDM_BEACON, false);
+                if (ws == WS_BUTTON)
+                    stop_aux_if(IDM_BEACON, false);
+                else
+                {
+                    tick_5s_reset(); /* Stay awake for the host's SWIO reset. */
+                    if (is_aux_mode(IDM_STROBE))
+                        off_strobe();
+                }
                 adc_init();
-                if (!is_aux_mode(IDM_STROBE))
+                if (ws == WS_BUTTON && !is_aux_mode(IDM_STROBE))
                 {
                     if (sample_and_scan())
                     {
@@ -498,47 +505,17 @@ int main(void)
                 }
             }
 
-            /* PD6/USART1_RX пробуждает из STANDBY только в обычном
-             * sleep-блоке. Не переносить настройку в AWU_Sleep_Now():
-             * down_forever() использует её для необратимого сна. */
-            RCC->APB2PCENR |= RCC_APB2Periph_GPIOD | RCC_APB2Periph_AFIO;
-            GPIOD->CFGLR = (GPIOD->CFGLR & ~(0xFUL << 24)) | (0x8UL << 24); /* PD6: Input Pull-Up */
-            GPIOD->BSHR  = (1UL << 6);
-            AFIO->EXTICR = (AFIO->EXTICR & ~(0x3UL << 12)) | (0x3UL << 12); /* EXTI6 -> Port D */
-            EXTI->INTFR  = (1UL << 6);
-            EXTI->RTENR &= ~(1UL << 6);
-            EXTI->FTENR |= (1UL << 6);
-            EXTI->EVENR |= (1UL << 6);
+            /* PD6 is only armed here, never in the deep-discharge path. */
+            GPIOD->BSHR = 1UL << 6;
+            GPIOD->CFGLR = (GPIOD->CFGLR & ~(0xFUL << 24)) | (0x8UL << 24);
+            EXTI->INTFR = 1UL << 6;
+            EXTI->INTENR |= 1UL << 6;
 
             AWU_Sleep_Now();
 
-            /* EXTI event может разбудить ядро без ISR. Сразу снимаем подтяжку:
-             * низкий уровень UART иначе создаст ток утечки. После STANDBY
-             * аппаратно восстанавливается HSI 24 МГц. */
-            bool uart_woke = (EXTI->INTFR & (1UL << 6)) != 0U;
-            EXTI->EVENR &= ~(1UL << 6);
-            EXTI->FTENR &= ~(1UL << 6);
-            EXTI->INTFR  = (1UL << 6);
-            GPIOD->CFGLR &= ~(0xFUL << 24); /* PD6 -> Analog Input (Hi-Z) */
-            GPIOD->BCR    = (1UL << 6);
-
-            if (uart_woke && (wakeup_source != WS_BUTTON))
-            {
-                is_sleep_mode = false;
-                need_sleep = false;
-
-                if (is_aux_mode(IDM_STROBE))
-                    off_strobe();
-
-                if (sleep_owner == SLEEP_OWNER_THERMAL)
-                {
-                    sleep_owner = SLEEP_OWNER_NORMAL;
-                    wake_i2c();
-                    adc_init();
-                }
-
-                tim2_start();
-            }
+            EXTI->INTENR &= ~(1UL << 6);
+            EXTI->INTFR = 1UL << 6;
+            GPIOD->CFGLR &= ~(0xFUL << 24); /* PD6 -> analog / Hi-Z */
 
             continue;
         }

@@ -31,7 +31,8 @@ void EXTI7_0_IRQHandler(void)
 
 void EXTI7_0_IRQHandler(void)
 {
-    if (EXTI->INTFR & (1U << 3))
+    uint32_t pending = EXTI->INTFR & EXTI->INTENR;
+    if (pending & (1U << 3))
     {
 #ifdef UART_DEBUG
         uart_tc_wait(); /* USART1 может быть незаклокан после STANDBY — цикл ограничен */
@@ -41,6 +42,13 @@ void EXTI7_0_IRQHandler(void)
         wakeup_source = WS_BUTTON;
         
         EXTI->INTFR = (1U << 3);
+    }
+    if (pending & (1U << 6))
+    {
+        EXTI->INTENR &= ~(1U << 6); /* One wake per standby interval. */
+        EXTI->INTFR = 1U << 6;
+        if (wakeup_source == WS_NONE)
+            wakeup_source = WS_UART;
     }
 }
 
@@ -52,11 +60,11 @@ void button_gpio_init(void)
     GPIO_PinConfig(GPIOC, GPIO_Pin_3, CFG_IN_PULL);
     GPIOC->OUTDR |= GPIO_Pin_3;
 
-    AFIO->EXTICR = 0x0080;
+    AFIO->EXTICR = 0x3080; /* EXTI3 -> PC3, EXTI6 -> PD6 */
 
     EXTI->INTENR |= (1 << 3);
-    EXTI->FTENR |= (1 << 3);
-    EXTI->RTENR &= ~(1 << 3);
+    EXTI->FTENR |= (1U << 3) | (1U << 6);
+    EXTI->RTENR &= ~((1U << 3) | (1U << 6));
 
     NVIC->IENR[0] = (1 << 20);
 }
