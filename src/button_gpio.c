@@ -25,7 +25,9 @@
 #include "proteus_config.h"
 #include "awu.h"
 
-/** @brief EXTI7_0 interrupt handler for button wake. */
+volatile uint8_t iap_requested;
+
+/** @brief Handle the button and detect a sustained UART BREAK on PD6. */
 void EXTI7_0_IRQHandler(void)
     __attribute__((interrupt("WCH-Interrupt-fast")));
 
@@ -45,26 +47,39 @@ void EXTI7_0_IRQHandler(void)
     }
     if (pending & (1U << 6))
     {
-        EXTI->INTENR &= ~(1U << 6); /* One wake per standby interval. */
         EXTI->INTFR = 1U << 6;
-        if (wakeup_source == WS_NONE)
-            wakeup_source = WS_UART;
+        /* A 460800 baud byte is low for at most 20 us. Require 2 ms. */
+        SysTick->CNT = 0;
+        SysTick->CTLR = 1; /* HCLK / 8 */
+        while (!(GPIOD->INDR & GPIO_Pin_6))
+        {
+            if (SysTick->CNT >= SYSCLK_HZ / 4000u)
+            {
+                EXTI->INTENR &= ~(1U << 6);
+                iap_requested = 1;
+                break;
+            }
+        }
+        SysTick->CTLR = 0;
     }
 }
 
 /** @brief Initialise button GPIO, EXTI and NVIC. */
 void button_gpio_init(void)
 {
-    RCC->APB2PCENR |= (1 << 4) | (1 << 0);
+    RCC->APB2PCENR |= RCC_APB2Periph_GPIOC | RCC_APB2Periph_GPIOD | RCC_APB2Periph_AFIO;
 
     GPIO_PinConfig(GPIOC, GPIO_Pin_3, CFG_IN_PULL);
     GPIOC->OUTDR |= GPIO_Pin_3;
 
     AFIO->EXTICR = 0x3080; /* EXTI3 -> PC3, EXTI6 -> PD6 */
 
-    EXTI->INTENR |= (1 << 3);
+    GPIOD->BSHR = GPIO_Pin_6;
+    GPIO_PinConfig(GPIOD, GPIO_Pin_6, CFG_IN_PULL);
     EXTI->FTENR |= (1U << 3) | (1U << 6);
     EXTI->RTENR &= ~((1U << 3) | (1U << 6));
 
+    EXTI->INTFR = (1U << 3) | (1U << 6);
+    EXTI->INTENR |= (1U << 3) | (1U << 6);
     NVIC->IENR[0] = (1 << 20);
 }

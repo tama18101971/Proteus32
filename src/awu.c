@@ -224,7 +224,7 @@ void AWU_Sleep_Now(void)
 
     wakeup_source_t pre = wakeup_source;
 
-    if (pre == WS_NONE)
+    if (pre == WS_NONE && !iap_requested)
     {
         __WFI();
     }

@@ -621,7 +621,7 @@ __attribute__((noinline, noreturn)) void down_forever(void)
      *    утечки при зажатой кнопке на разряженном АКБ) и делитель NTC PD2/PD3 → Hi-Z Analog. */
     GPIOC->OUTDR &= ~(1 << 3);
     GPIOC->CFGLR &= ~((0x0F << 4) | (0x0F << 8) | (0x0F << 12));
-    GPIOD->CFGLR &= ~(0xFF << 8);
+    GPIOD->CFGLR &= ~((0xFFUL << 8) | (0xFUL << 24)); /* PD2/PD3/PD6 */
 
     /* 3. Остановить AWU и LSI — не потребляют ток в STANDBY и не дают
      *    события пробуждения (EXTI Line9). */
@@ -655,6 +655,7 @@ __attribute__((noinline, noreturn)) void down_forever(void)
      *    вспышки (EXTI3 ещё активна) иначе заставило бы AWU_Sleep_Now()
      *    пропустить WFI и зациклить MCU на полных 24 МГЦ. */
     wakeup_source = WS_NONE;
+    iap_requested = 0;
     for (;;)
     {
         AWU_Sleep_Now();

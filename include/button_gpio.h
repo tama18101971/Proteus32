@@ -19,19 +19,19 @@
 
 /** @brief Wake-up source enumeration.
  *
- * packed: значения 0..3 хранятся одним байтом. Глобальная volatile
+ * packed: значения 0..2 хранятся одним байтом. Глобальная volatile
  * переменная и RAM-структуры событий не тянут 32-битный слот, а сравнения
  * по-прежнему выполняются одной инструкцией. */
 typedef enum
 {
     WS_NONE = 0,  /**< No wake-up */
     WS_AWU,       /**< Wake-up by AWU timer */
-    WS_BUTTON,    /**< Wake-up by button press */
-    WS_UART       /**< Wake-up by UART RX edge */
+    WS_BUTTON     /**< Wake-up by button press */
 } __attribute__((packed)) wakeup_source_t;
 
 //extern volatile uint8_t button_event;        /**< Button press event flag */
 extern volatile wakeup_source_t wakeup_source; /**< Last wake-up source */
+extern volatile uint8_t iap_requested;        /**< Confirmed UART BREAK. */
 extern volatile uint8_t need_sleep;           /**< Request to enter STANDBY */
 
 /** @brief Initialise button GPIO and EXTI Line3. */

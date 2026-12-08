@@ -264,6 +264,15 @@ int main(void)
 
     while (1)
     {
+        if (iap_requested)
+        {
+            /* Select BOOT for the next software reset without writing Flash. */
+            FLASH->BOOT_MODEKEYR = 0x45670123u;
+            FLASH->BOOT_MODEKEYR = 0xCDEF89ABu;
+            FLASH->STATR = FLASH_STATR_MODE;
+            HardFault_Handler(); /* Cut power to the load and reset. */
+        }
+
         /* 1./2. Обработка пробуждения: снапшот и очистка выполняются ДО
          * ветвления. Прерывание, вклинившееся между проверкой флага и его
          * сбросом, иначе теряется (гонка кнопка/AWU). Пара "прочитал-
@@ -283,7 +292,7 @@ int main(void)
             }
 
             /* 1. Пробуждение по кнопке: восстанавливаем периферию */
-            if ((ws == WS_BUTTON || ws == WS_UART) && is_sleep_mode)
+            if (ws == WS_BUTTON && is_sleep_mode)
             {
                 /* При активном AUX AWU не обезоруживаем: вооружённое окно
                  * переживает STANDBY+SystemInit (как OFF-маяк при owner
@@ -305,16 +314,9 @@ int main(void)
                 is_sleep_mode = false;
                 need_sleep = false;
                 wake_i2c();
-                if (ws == WS_BUTTON)
-                    stop_aux_if(IDM_BEACON, false);
-                else
-                {
-                    tick_5s_reset(); /* Stay awake for the host's SWIO reset. */
-                    if (is_aux_mode(IDM_STROBE))
-                        off_strobe();
-                }
+                stop_aux_if(IDM_BEACON, false);
                 adc_init();
-                if (ws == WS_BUTTON && !is_aux_mode(IDM_STROBE))
+                if (!is_aux_mode(IDM_STROBE))
                 {
                     if (sample_and_scan())
                     {
@@ -505,17 +507,7 @@ int main(void)
                 }
             }
 
-            /* PD6 is only armed here, never in the deep-discharge path. */
-            GPIOD->BSHR = 1UL << 6;
-            GPIOD->CFGLR = (GPIOD->CFGLR & ~(0xFUL << 24)) | (0x8UL << 24);
-            EXTI->INTFR = 1UL << 6;
-            EXTI->INTENR |= 1UL << 6;
-
             AWU_Sleep_Now();
-
-            EXTI->INTENR &= ~(1UL << 6);
-            EXTI->INTFR = 1UL << 6;
-            GPIOD->CFGLR &= ~(0xFUL << 24); /* PD6 -> analog / Hi-Z */
 
             continue;
         }
