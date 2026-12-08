@@ -34,7 +34,7 @@ extern volatile wakeup_source_t wakeup_source; /**< Last wake-up source */
 extern volatile uint8_t iap_requested;        /**< Confirmed UART BREAK. */
 extern volatile uint8_t need_sleep;           /**< Request to enter STANDBY */
 
-/** @brief Initialise button GPIO and EXTI Line3. */
+/** @brief Configure EXTI3 (PC3) and EXTI6 (PD6) after AWU_int_init() and led_init(). */
 void button_gpio_init(void);
 
 #endif /* BUTTON_GPIO_H */
