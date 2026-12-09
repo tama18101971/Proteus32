@@ -118,11 +118,10 @@ _Static_assert(SYSCLK_HZ >= 8000000u && SYSCLK_HZ <= 48000000u,
 #endif
 #ifndef USE_LSI_GUARD
 /* Защита от отказа LSI/AWU: awu_ready + гейты термосна и старта AUX
- * (awu.c, main.c, aux_leds.c). По умолчанию отключена ради места во Flash;
- * включение через "-DUSE_LSI_GUARD=1" добавляет около 84 Б. При отключении:
+ * (awu.c, main.c, aux_leds.c). При отключении:
  * без LSI строб не отсчитает первый OFF-полупериод и может залипнуть
  * на ON-яркости, термосон AWU_4S не разбудит MCU. */
-#define USE_LSI_GUARD 0
+#define USE_LSI_GUARD 1
 #endif
 #ifndef USE_STROBE_ADC_GUARD
 #define USE_STROBE_ADC_GUARD 1  /* Прекращение строба при устойчивом отказе АЦП
@@ -133,7 +132,7 @@ _Static_assert(SYSCLK_HZ >= 8000000u && SYSCLK_HZ <= 48000000u,
  * подтверждений, строб может крутиться вслепую. */
 #endif
 #ifndef USE_BEACON_ADC_GUARD
-#define USE_BEACON_ADC_GUARD 0  /* При 1 три подряд ошибки ADC гасят маяк до
+#define USE_BEACON_ADC_GUARD 1  /* При 1 три подряд ошибки ADC гасят маяк до
  * валидной выборки после нажатия кнопки. При 0 эта защёлка отключена:
  * если ADC неисправен постоянно, маяк продолжит работу без измерения АКБ.
  * При валидных измерениях порог deep-discharge (<2.7 В) и down_forever()

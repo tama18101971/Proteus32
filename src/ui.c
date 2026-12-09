@@ -638,7 +638,7 @@ void slot_block_beacon(void)
  * Индикация симметрична slot_block(): если до разблокировки свет горел
  * (MODE_BLOCK_ON) и exaux выключен — прерывание света (blink_light());
  * иначе — прежняя зелёная вспышка aux_on(). MODE_BLOCK_LIGHT (мини-свет)
- * оставлен на прежней индикации.
+ * сохраняет уровень света, а UI1 снова использует потолок защиты.
  */
 void unblock_drv(void)
 {
@@ -648,6 +648,15 @@ void unblock_drv(void)
      * на ближайшем OFF-сне маяк вернётся к глобальной настройке. */
     beacon_lock_armed = false;
     bool was_on = (driver_mode == MODE_BLOCK_ON);
+    if (driver_mode == MODE_BLOCK_LIGHT && ui_table_idx == 1u)
+    {
+        /* В мини-свете CMODE_MIN задаёт режим отсечки разряда.
+         * В UI1 рабочий потолок берём из отдельной защёлки напряжения. */
+        mode_current = volt_stop_mode;
+        max_step = get_ui1_ramp_ceiling(get_stepi(mode_current));
+        /* При разблокировке удержанием предстоящее отпускание сменит направление. */
+        direction = ui1_was_pressed ? DIR_DOWN : DIR_UP;
+    }
     if (driver_mode == MODE_BLOCK_ON || driver_mode == MODE_BLOCK_LIGHT)
         driver_mode = MODE_ON;
     else
@@ -730,8 +739,8 @@ void calibration(void)
      * задач главного цикла (без WDT). 32 пары × (преобразование + 2 мс)
      * ≈ 96 мс — меньше уже существующих блокировок меню (menu_entry_flash
      * 500 мс, menu_wait_release 2 с). */
-    uint16_t v_acc = 0;
-    uint16_t t_acc = 0;
+    uint32_t v_acc = 0;
+    uint32_t t_acc = 0;
 
     for (uint8_t i = 0; i < CALIB_SAMPLE_PAIRS; i++)
     {

@@ -618,7 +618,8 @@ static union AUX_Cmd_u *handle_aux_array(const uint32_t pArray[], AUX_Ctr_t *ctr
 	 * (он может быть системной командой, до которой не дошли ранее). */
 	if (ctr->period == PER_NEXT) {
 		ctr->period = PER_INIT;
-		ctr->arr_index++;
+		/* Preserve the command index's modulo-16 increment. */
+		ctr->arr_index = (uint8_t)((ctr->arr_index + 1u) & 15u);
 	}
 
 	p += ctr->arr_index;

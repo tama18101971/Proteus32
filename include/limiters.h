@@ -53,4 +53,10 @@ extern uint16_t limiter;                          /**< Current limiter value (PW
 extern ThermalLimiterState_t  state;              /**< Thermal limiter runtime state */
 extern const ThermalLimiterConfig_t config;        /**< Thermal limiter configuration (flash) */
 
+/** @brief Apply the thermal limiter to the UI1 ramp's voltage ceiling. */
+static inline uint16_t get_ui1_ramp_ceiling(uint16_t voltage_ceiling)
+{
+    return (voltage_ceiling > limiter) ? (uint16_t)(voltage_ceiling - limiter) : 1u;
+}
+
 #endif /* LIMITERS_H */

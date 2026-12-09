@@ -259,24 +259,21 @@ _Static_assert((AUX_DEVICE_MASK | AUX_CYCLE_MASK | AUX_COUNT_MASK |
 	((uint32_t)((op) & 0x3u) | ((uint32_t)((steps) & 0x7u) << 2))
 
 /**
- * @brief AUX handler control structure (32 bits).
+ * @brief Internal AUX handler state, stored as six independent bytes.
  *
  * Holds current FSM stage, brightness, array index, repeat counter.
  * Single instance: aux_ctl
  */
 typedef struct {
-	uint32_t enable             : 1;  /**< Bit 0:      1=processing active, 0=disabled */
-	uint32_t period             : 3;  /**< Bits 1..3:  current FSM stage (PER_INIT..PER_NEXT) */
-	uint32_t current_brightness : 3;  /**< Bits 4..6:  current brightness (opt: change only on switch) */
-	uint32_t idmode             : 2;  /**< Bits 7..8:  indication mode (IDM_OTHER/BEACON/VWARNING/STROBE) */
-	uint32_t arr_index          : 4;  /**< Bits 9..12: current command array index (0..15) */
-	uint32_t work_count         : 4;  /**< Bits 13..16: remaining repeats of current command (0..15) */
-	uint32_t reserved           : 15; /**< Bits 17..31: reserved */
-} __attribute__((packed, aligned(4))) AUX_Ctr_t;
+	uint8_t enable;             /**< 1 = processing active, 0 = disabled */
+	uint8_t period;             /**< Current FSM stage (PER_INIT..PER_NEXT) */
+	uint8_t current_brightness; /**< Current brightness index (0..7) */
+	uint8_t idmode;             /**< Indication mode (IDM_OTHER..IDM_STROBE) */
+	uint8_t arr_index;          /**< Current command array index (0..15) */
+	uint8_t work_count;         /**< Remaining repeats of current command (0..15) */
+} AUX_Ctr_t;
 
-/* AUX_Ctr_t is an internal (never serialised) state container, bitfield
- * layout is safe here; only the total size is pinned. */
-_Static_assert(sizeof(AUX_Ctr_t) == 4, "AUX_Ctr_t must fit in 32 bits");
+_Static_assert(sizeof(AUX_Ctr_t) == 6, "AUX_Ctr_t must occupy six bytes");
 
 /**
  * @brief Beacon mode period options.

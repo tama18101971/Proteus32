@@ -8,6 +8,10 @@
 
 #include "thermal_limiter.h"
 
+_Static_assert((-1 >> 1) == -1, "Thermal EMA requires arithmetic right shift");
+_Static_assert(((THERMAL_ADC_MAX - 1u) << THERMAL_TEMP_FP_SHIFT) <= INT16_MAX,
+               "Valid ADC values must fit in the stored Q5 filter state");
+
 /**
  * @brief Reset a limiter instance to its power-on-safe state.
  * @param state  State instance to initialize.
@@ -46,38 +50,30 @@ uint16_t ThermalLimiter_Update(const ThermalLimiterConfig_t *config,
     state->flags &= (uint8_t)~THERMAL_FLAG_ERROR;
 
     /* b) Seed filter on first run */
+    const int32_t sample_fp = (int32_t)t_raw << THERMAL_TEMP_FP_SHIFT;
     if (!(state->flags & THERMAL_FLAG_INITIALIZED)) {
-        state->filtered_temp    = (int16_t)t_raw;
-        state->filtered_temp_fp = (int16_t)((int16_t)t_raw << THERMAL_TEMP_FP_SHIFT);
+        state->filtered_temp_fp = (int16_t)sample_fp;
         state->flags           |= THERMAL_FLAG_INITIALIZED;
     }
 
-    /* c) Fixed-point EMA low-pass filter with symmetric rounding
-     * (round half up): adding half a filter step before the arithmetic
-     * shift yields floor(diff/2^filter_shift + 0.5), so the settled
-     * residual is a symmetric ±(2^(filter_shift-1) - 1) fp-LSB
-     * (filter_shift = 4 -> ±7/32 ADC code) instead of the one-sided
-     * -15/32 cold bias of plain truncation.  Thermally negligible either
-     * way (~0.05 °C at ~8.8 codes/°C), and hunting is still impossible:
-     * the residual never spans the 8-code hold band or the 2-code
-     * p_deadband.  Integer filtered_temp keeps the +16 round-half-up and
-     * stays within ±1 ADC code of the true value. */
-    int16_t diff = (int16_t)(((int16_t)t_raw << THERMAL_TEMP_FP_SHIFT) - state->filtered_temp_fp);
-    uint8_t fshift = config->filter_shift;
-    /* Guard covers filter_shift == 0; for the pinned config (4) LTO folds
-     * both the guard and the half-step into constants. */
-    int16_t half = (fshift != 0u) ? (int16_t)(1u << (fshift - 1u)) : (int16_t)0;
-    state->filtered_temp_fp = (int16_t)(state->filtered_temp_fp +
-        ((int16_t)(diff + half) >> fshift));
-    state->filtered_temp    = (int16_t)((state->filtered_temp_fp + (1 << (THERMAL_TEMP_FP_SHIFT - 1u))) >> THERMAL_TEMP_FP_SHIFT);
+    /* c) Round the Q5 EMA increment half up. The filter stays within the
+     * valid ADC range, so intermediate arithmetic can stay 32-bit and only
+     * the state stores need narrowing. At filter_shift = 4 the settled
+     * residual (sample minus filter) is −8..+7 Q5 units. */
+    const int32_t diff = sample_fp - state->filtered_temp_fp;
+    const uint8_t fshift = config->filter_shift;
+    const int32_t half = (fshift != 0u) ? (INT32_C(1) << (fshift - 1u)) : 0;
+    const int32_t t_cur_fp = state->filtered_temp_fp + ((diff + half) >> fshift);
+    state->filtered_temp_fp = (int16_t)t_cur_fp;
+    state->filtered_temp = (int16_t)((t_cur_fp + (INT32_C(1) << (THERMAL_TEMP_FP_SHIFT - 1u))) >>
+                                    THERMAL_TEMP_FP_SHIFT);
 
-    int16_t t_cur_fp       = state->filtered_temp_fp;
-    int16_t t_set_fp       = (int16_t)((int16_t)t_set << THERMAL_TEMP_FP_SHIFT);
-    int16_t t_threshold_fp = (int16_t)(((int16_t)t_set - (int16_t)config->t_anticipate_offset) << THERMAL_TEMP_FP_SHIFT);
+    const int32_t t_set_fp = (int32_t)t_set << THERMAL_TEMP_FP_SHIFT;
+    const int32_t t_threshold_fp = t_set_fp - ((int32_t)config->t_anticipate_offset << THERMAL_TEMP_FP_SHIFT);
 
     /* d) Continuous PI terms with Equilibrium Hold Band */
-    int16_t p_term = 0;
-    int16_t delta_i = 0;
+    int32_t p_term = 0;
+    int32_t delta_i = 0;
 
     if (t_cur_fp >= t_set_fp) {
         /* Overheat zone: proportional braking + integral accumulation.
@@ -88,26 +84,25 @@ uint16_t ThermalLimiter_Update(const ThermalLimiterConfig_t *config,
          * (субшаг 1/64, монотонный, ~2 с на шаг). Интегратор учитывает
          * ПОЛНУЮ ошибку (без вычета deadband), чтобы точно удерживать
          * t_set, а не t_set + deadband. */
-        int16_t error_fp = (int16_t)(t_cur_fp - t_set_fp);
-        int16_t p_deadband_fp = (int16_t)((int16_t)config->p_deadband << THERMAL_TEMP_FP_SHIFT);
+        const int32_t error_fp = t_cur_fp - t_set_fp;
+        const int32_t p_deadband_fp = (int32_t)config->p_deadband << THERMAL_TEMP_FP_SHIFT;
         if (error_fp > p_deadband_fp) {
-            int16_t active_error_fp = (int16_t)(error_fp - p_deadband_fp);
-            int32_t p_wide = ((int32_t)active_error_fp << config->kp_left_shift) >> THERMAL_TEMP_FP_SHIFT;
-            if (p_wide > (int32_t)user_pwm) {
-                p_wide = (int32_t)user_pwm;
+            const int32_t active_error_fp = error_fp - p_deadband_fp;
+            p_term = (active_error_fp << config->kp_left_shift) >> THERMAL_TEMP_FP_SHIFT;
+            if (p_term > user_pwm) {
+                p_term = user_pwm;
             }
-            p_term = (int16_t)p_wide;
         }
-        int16_t error = (int16_t)(error_fp >> THERMAL_TEMP_FP_SHIFT);
-        delta_i = (int16_t)(error >> config->ki_decimation_shift);
+        const int32_t error = error_fp >> THERMAL_TEMP_FP_SHIFT;
+        delta_i = error >> config->ki_decimation_shift;
         if (delta_i == 0 && error_fp > 0) {
             delta_i = 1;
         }
     } else if (t_cur_fp < t_threshold_fp) {
         /* Cool / Recovery zone: gentle proportional decay */
-        int16_t cool_error_fp = (int16_t)(t_threshold_fp - t_cur_fp);
-        int16_t cool_error = (int16_t)(cool_error_fp >> THERMAL_TEMP_FP_SHIFT);
-        delta_i = (int16_t)(-(cool_error >> config->ki_recov_shift));
+        const int32_t cool_error_fp = t_threshold_fp - t_cur_fp;
+        const int32_t cool_error = cool_error_fp >> THERMAL_TEMP_FP_SHIFT;
+        delta_i = -(cool_error >> config->ki_recov_shift);
         if (delta_i == 0 && cool_error_fp > 0) {
             delta_i = -1;
         }
@@ -116,43 +111,44 @@ uint16_t ThermalLimiter_Update(const ThermalLimiterConfig_t *config,
      * p_term and delta_i remain 0 (zero drift, holds steady-state output) */
 
     /* e) Fixed-point integral update with anti-windup clamping */
-    int32_t total_fp = ((int32_t)state->integral << THERMAL_FP_SHIFT) + (int32_t)state->sub_integral;
+    int32_t total_fp = (int32_t)state->integral * (INT32_C(1) << THERMAL_FP_SHIFT) + state->sub_integral;
     total_fp += delta_i;
 
-    int32_t max_fp = (int32_t)user_pwm << THERMAL_FP_SHIFT;
+    const int32_t max_fp = (int32_t)user_pwm << THERMAL_FP_SHIFT;
     if (total_fp > max_fp) {
         total_fp = max_fp;
     } else if (total_fp < 0) {
         total_fp = 0;
     }
 
-    state->integral     = (int16_t)(total_fp >> THERMAL_FP_SHIFT);
+    const int32_t integral = total_fp >> THERMAL_FP_SHIFT;
+    state->integral     = (int16_t)integral;
     state->sub_integral = (int16_t)(total_fp & ((1u << THERMAL_FP_SHIFT) - 1u));
 
     /* f) Summing P + I and Slew Rate Filter for smooth transitions */
-    int16_t raw_limiter  = (int16_t)(state->integral + p_term);
-    int16_t last_limiter = state->prev_limiter;
-    int16_t delta        = (int16_t)(raw_limiter - last_limiter);
-    int16_t next_limiter;
+    const int32_t raw_limiter = integral + p_term;
+    const int32_t last_limiter = state->prev_limiter;
+    const int32_t delta = raw_limiter - last_limiter;
+    int32_t next_limiter;
 
-    if (delta > (int16_t)config->max_drop_rate) {
-        next_limiter = (int16_t)(last_limiter + (int16_t)config->max_drop_rate);
-    } else if (delta < -(int16_t)config->max_recovery_rate) {
-        next_limiter = (int16_t)(last_limiter - (int16_t)config->max_recovery_rate);
+    if (delta > config->max_drop_rate) {
+        next_limiter = last_limiter + config->max_drop_rate;
+    } else if (delta < -(int32_t)config->max_recovery_rate) {
+        next_limiter = last_limiter - config->max_recovery_rate;
     } else {
         next_limiter = raw_limiter;
     }
 
     if (next_limiter < 0) {
         next_limiter = 0;
-    } else if (next_limiter > (int16_t)user_pwm) {
-        next_limiter = (int16_t)user_pwm;
+    } else if (next_limiter > user_pwm) {
+        next_limiter = user_pwm;
     }
 
-    if (next_limiter > (int16_t)config->max_limiter) {
-        next_limiter = (int16_t)config->max_limiter;
+    if (next_limiter > config->max_limiter) {
+        next_limiter = config->max_limiter;
     }
 
-    state->prev_limiter = next_limiter;
+    state->prev_limiter = (int16_t)next_limiter;
     return (uint16_t)next_limiter;
 }

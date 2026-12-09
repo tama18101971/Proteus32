@@ -408,9 +408,9 @@ uint8_t ui_table_lookup(uint8_t mode, const btn_evt_t *evt, bool timeout)
     const dispatch_t *table = ui_tab_ptr[idx];
     const uint8_t size = ui_tab_size[idx];
 
-    for (uint8_t i = 0; i < size; i++)
+    const dispatch_t *end = table + size;
+    for (const dispatch_t *entry = table; entry != end; ++entry)
     {
-        const dispatch_t *entry = &table[i];
         if (!dispatch_matches(entry, mode, evt, timeout)) continue;
 
         uint8_t op_idx = entry->op_index;

@@ -66,10 +66,10 @@ SECTIONS
     .text :
     {
         . = ALIGN(4);
+        /* Low Flash addresses let the linker shorten references to tables. */
+        *(.rodata*)
         *(.text)
         *(.text.*)
-        *(.rodata)
-        *(.rodata*)
         *(.gnu.linkonce.t.*)
         . = ALIGN(4);
     } >FLASH AT>FLASH
@@ -100,12 +100,12 @@ SECTIONS
         *(.gnu.linkonce.r.*)
         *(.data .data.*)
         *(.gnu.linkonce.d.*)
-        . = ALIGN(8);
+        . = ALIGN(4);
         PROVIDE( __global_pointer$ = . + 0x800 );
         *(.sdata .sdata.*)
         *(.sdata2.*)
         *(.gnu.linkonce.s.*)
-        . = ALIGN(8);
+        . = ALIGN(4);
         *(.srodata.cst16)
         *(.srodata.cst8)
         *(.srodata.cst4)
@@ -119,9 +119,9 @@ SECTIONS
     {
         . = ALIGN(4);
         PROVIDE( _sbss = .);
-        *(.sbss*)
+        *(SORT_BY_ALIGNMENT(.sbss*))
         *(.gnu.linkonce.sb.*)
-        *(.bss*)
+        *(SORT_BY_ALIGNMENT(.bss*))
         *(.gnu.linkonce.b.*)
         *(COMMON*)
         . = ALIGN(4);

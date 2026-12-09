@@ -837,7 +837,7 @@ void scan_voltage(void)
          * SS_SLOW); после отпускания цель — потолок целиком: requested
          * brightness в step_user остаётся прерогативой термолимитера
          * (get_step_tc). */
-        max_step = (v_max > limiter) ? (uint16_t)(v_max - limiter) : 1u;
+        max_step = get_ui1_ramp_ceiling(v_max);
         uint16_t target = Pressed ? max_step : v_max;
         if (step_user > target)
             set_current(target, SS_SLOW);

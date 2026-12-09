@@ -55,7 +55,7 @@ static uint8_t fault_streak;
  */
 static void apply_limiter_output(void)
 {
-    if (!ss.enable)
+    if (!ss_is_active())
         set_current_ll(get_step_tc(step_user), SS_NO);
 }
 

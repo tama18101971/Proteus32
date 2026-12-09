@@ -11,7 +11,7 @@
  * Algorithm:
  * 1. ss_init() computes step size, direction and step count
  * 2. ss_scan() moves position one step toward target on each call
- * 3. On target reached: ss.enable = false, position = target
+ * 3. On the final tick, step_count reaches zero and position is set to target.
  */
 
 #ifndef INC_SOFT_START_H_
@@ -38,10 +38,9 @@ typedef enum {
  * Initialised by ss_init(), consumed by ss_scan().
  */
 typedef struct {
-	uint8_t  enable;      /**< Activity flag: 1=active, 0=done */
 	int8_t   step_size;   /**< Step delta: +speed for ramp-up, -speed for ramp-down */
 	uint16_t target;      /**< Target brightness (destination) */
-	uint16_t step_count;  /**< Remaining steps (decremented in ss_scan) */
+	uint16_t step_count;  /**< Remaining steps (zero when inactive) */
 	uint16_t position;    /**< Current brightness position */
 } ss_st;
 
@@ -65,7 +64,7 @@ extern ss_st ss;
  * @brief Check whether a soft-start transition is active.
  * @return true while ss_scan() still has a transition to execute.
  */
-#define ss_is_active()  (ss.enable != 0U)
+#define ss_is_active()  (ss.step_count != 0U)
 
 /**
  * @brief Cancel a pending soft-start transition without changing the output.

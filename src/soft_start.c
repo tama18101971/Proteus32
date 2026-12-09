@@ -10,7 +10,7 @@
  *
  * Usage:
  *   ss_init(target, current, SS_FAST);
- *   while (ss.enable) { ss_scan(); }
+ *   while (ss_is_active()) { ss_scan(); }
  *
  * Example: target=300, previous=100, speed=SS_FAST (7)
  *   step_size = +7 (ramp-up)
@@ -23,18 +23,21 @@
 #include "limiters.h"
 #include "proteus_config.h"
 
-/* Q15-скейлер count/7 для SS_FAST: на единицу больше точного 32768/7 = 4681.43.
- * Заниженное значение давало step_count на 1 тик меньше идеала при расстояниях,
- * кратных 7, и финальное точное присваивание превращалось в видимый рывок +7. */
-#define SS_FAST_SCALER  4682u
+/* 7 * 293 = 2048 + 3. The bias 3 * count / (7 * 2048) stays below 1/7,
+ * so truncation gives exactly count / 7 across the brightness range. */
+#define SS_FAST_SCALER  293u
+#define SS_FAST_SHIFT   11u
+_Static_assert(SS_FAST == 7 && SS_FAST * SS_FAST_SCALER == (1u << SS_FAST_SHIFT) + 3u &&
+               3u * MAX_STEP < (1u << SS_FAST_SHIFT),
+               "SS_FAST scaler must divide exactly over the full brightness range");
 
 /** @brief Global soft start state. */
 ss_st ss;
 
 /**
  * @brief Initialise soft start transition.
- * @param target   Already thermal-limited physical target brightness.
- * @param previous Current brightness.
+ * @param target   Already thermal-limited physical target brightness (0..MAX_STEP).
+ * @param previous Current brightness (0..MAX_STEP).
  * @param speed    Transition speed (SS_NO = instant).
  *
  * If target == previous, soft start is skipped (already at target).
@@ -57,19 +60,20 @@ void ss_init(uint16_t target, uint16_t previous, SoftStartSpeed_t speed)
 	 * low-level module, so target is already the physical safe target. */
 	ss.target = target;
 	uint16_t count = ABS((int16_t)(target - previous));
-	uint16_t sc = (speed == SS_FAST) ? (uint16_t)(((uint32_t)count * SS_FAST_SCALER) >> 15) : count;
+	uint16_t sc = (speed == SS_FAST)
+		? (uint16_t)(((uint32_t)count * SS_FAST_SCALER) >> SS_FAST_SHIFT)
+		: count;
 	ss.step_count = sc ? sc : 1;
 	ss.position = previous;
 	/* speed != SS_NO here (early return above), so step_size is never 0. */
 	ss.step_size = (target > previous) ? (int8_t)speed : (int8_t)-(int8_t)speed;
-	ss.enable = true;
 }
 
 /**
  * @brief Execute one soft start step (call at 160 Hz).
  *
  * Moves position by step_size toward target. When step_count reaches 0,
- * position is set to target exactly and enable is cleared.
+ * position is set to target exactly and the ramp becomes inactive.
  * Calls out_set_stc() to apply brightness, updates step_tc.
  * Calls OFF_POWER() only when the user request is also zero; a thermal
  * limiter may legitimately clamp a non-zero request to physical step 0 while
@@ -77,7 +81,7 @@ void ss_init(uint16_t target, uint16_t previous, SoftStartSpeed_t speed)
  */
 void ss_scan(void)
 {
-	if (ss.enable)
+	if (ss_is_active())
 	{
 		uint16_t ceil = get_step_tc(step_user);
 
@@ -86,25 +90,22 @@ void ss_scan(void)
 		if (ss.step_size > 0 && ss.position > ceil)
 			ss.position = ceil;
 
-		if (ss.step_count)
-		{
-			if (ss.step_size > 0 && ss.position + ss.step_size <= ss.target)
-				ss.position += ss.step_size;
-			else if (ss.step_size < 0 && ss.position + ss.step_size >= ss.target)
-				ss.position += ss.step_size;
-			ss.step_count--;
-		}
+		if (ss.step_size > 0 && ss.position + ss.step_size <= ss.target)
+			ss.position += ss.step_size;
+		else if (ss.step_size < 0 && ss.position + ss.step_size >= ss.target)
+			ss.position += ss.step_size;
+		ss.step_count--;
 
 		if (!ss.step_count)
 		{
 			ss.position = ss.target;
-			ss.enable = false;
 		}
 
 		out_set_stc(ss.position);
 		step_tc = ss.position;
 		
-		if((!ss.enable) && (!step_tc) && (!step_user)) OFF_POWER();
+		if (!ss_is_active() && !step_tc && !step_user)
+			OFF_POWER();
 	}
 }
 
@@ -113,6 +114,5 @@ void ss_scan(void)
  */
 void ss_cancel(void)
 {
-	ss.enable = false;
 	ss.step_count = 0;
 }
