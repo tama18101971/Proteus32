@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PROTEUS32 Firmware Programmer — protocol v2.1 (BOOTLOADER_TZ.md v1.0).
+PROTEUS32 Firmware Programmer — protocol rev 2 (BOOTLOADER_TZ.md v1.0).
 
 CLI for the CH32V003 UART bootloader (revision 2, WL_FLASH-safe):
 
@@ -39,6 +39,8 @@ except ImportError:
                     return False
                 def update(self, _n=1):
                     pass
+                def reset(self, total=None):
+                    pass
                 def close(self):
                     pass
             return _NullCtx()
@@ -51,6 +53,7 @@ from proteus32_protocol import (
     CMD_IAP_END,
     CMD_IAP_ERASE,
     CMD_IAP_PROM,
+    CMD_IAP_PROGRESS,
     CMD_IAP_READ,
     CMD_IAP_VERIFY,
     FLASH_BASE,
@@ -61,15 +64,22 @@ from proteus32_protocol import (
     ST_ERR_RANGE,
     ST_ERR_VERIFY,
     TIMEOUT_ERASE,
+    ProgressNonce,
+    erase_session,
+    flash_image,
     make_packet,
+    new_session_id,
     open_port,
+    connect_bootloader_v2,
     probe_protocol_v2,
+    probe_progress_support,
     send_end_best_effort,
     send_packet,
     send_read_packet,
+    wait_read_response,
 )
 
-VERSION = "2.1"
+VERSION = "2.2"
 
 
 def check_size(size):
@@ -89,8 +99,9 @@ def fail_no_v2(err):
     print("FAILED")
     print(
         "Загрузчик не подтвердил протокол rev 2 (READ 0x84): %s\n"
-        "Проверьте: устройство в IAP-режиме (питание при зажатой кнопке),\n"
-        "проводку PD5/PD6 и скорость 460800.\n"
+        "Проверьте GND, RX (PD6), TX (PD5) и скорость 460800. Для автосброса\n"
+        "соедините TX USB-UART с SWIO (PD1) через резистор 1 кОм; вручную\n"
+        "можно зажать PC3 и подать питание.\n"
         "Если на плате загрузчик rev 1 — обновите его через WCH-Link:\n"
         "ERASE/END этого скрипта на rev 1 повреждают настройки WL_FLASH."
         % (err or "нет ответа")
@@ -105,8 +116,9 @@ def fail_with_hint(last_status):
     else:
         print(
             "Ответа от загрузчика нет.\n"
-            "Проверьте: устройство в IAP-режиме (питание при зажатой кнопке),\n"
-            "проводку PD5/PD6 и скорость 460800."
+            "Проверьте GND, RX (PD6), TX (PD5) и скорость 460800. Для автосброса\n"
+            "соедините TX USB-UART с SWIO (PD1) через резистор 1 кОм; вручную\n"
+            "можно зажать PC3 и подать питание."
         )
     return 1
 
@@ -145,22 +157,20 @@ def cmd_write(port, filepath, baudrate, do_verify):
 
         # ---- 0. Protocol probe (READ exists only in rev 2) ----
         print("▶ Checking bootloader revision...".ljust(40), end="", flush=True)
-        probe_data, probe_err = probe_protocol_v2(ser)
+        probe_data, probe_err = connect_bootloader_v2(ser, baudrate)
         if probe_data is None:
             return fail_no_v2(probe_err)
         print("OK (rev 2)")
 
-        # ---- 1. ERASE (timeout 10 s, ~1 s of real erase) ----
-        stage_start = time.time()
-        print("▶ Erasing app area...".ljust(40), end="", flush=True)
-        ok, status = send_packet(ser, make_packet(CMD_IAP_ERASE), timeout=TIMEOUT_ERASE)
-        if not ok:
-            return fail_with_hint(status)
-        print("OK (%.0f ms)" % ((time.time() - stage_start) * 1000))
-        print()
+        session_id = new_session_id()
+        nonces = ProgressNonce()
+        progress_supported, _progress, _error = probe_progress_support(ser, nonces)
+        if progress_supported:
+            print("▶ GET_PROGRESS supported")
+        else:
+            print("▶ Rev 2 legacy mode, READ barriers enabled")
 
-        # ---- 2. PROGRAM (64-B blocks, padded) ----
-        print("▶ Programming\n")
+        # ---- 2. PROGRAM / VERIFY ----
         try:
             pbar = tqdm(
                 total=len(data),
@@ -175,47 +185,46 @@ def cmd_write(port, filepath, baudrate, do_verify):
         except Exception:
             pbar = None
 
-        ret = 1
-        for offset in range(0, len(data), BLOCK_SIZE):
-            chunk = data[offset:offset + BLOCK_SIZE]
-            packet = make_packet(CMD_IAP_PROM, data=chunk)
-            ok, status = send_packet(ser, packet)
-            if not ok:
-                if pbar is not None:
-                    pbar.close()
-                print("\n✗ Programming failed at offset 0x%08X" % offset)
-                return fail_with_hint(status)
-            if pbar is not None:
+        def on_stage(stage):
+            if stage == "erase":
+                print("▶ Erasing app area...".ljust(40), end="", flush=True)
+            elif stage == "program":
+                print("▶ Programming\n")
+            elif stage == "verify":
+                print("▶ Verifying...".ljust(40), end="", flush=True)
+
+        def on_progress(stage, completed, _total):
+            if stage == "program" and pbar is not None:
+                if completed == 1:
+                    pbar.reset()
                 pbar.update(BLOCK_SIZE)
+            elif stage == "restart":
+                print("\n⚠ Rev 2 legacy: restarting from block 0 after a lost ACK")
+                if pbar is not None:
+                    pbar.reset()
 
-        if pbar is not None:
-            pbar.close()
-        print()
-
-        # ---- 3. VERIFY (real transfer of the same padded image) ----
-        if do_verify:
-            print("▶ Verifying...".ljust(40), end="", flush=True)
-            vstart = time.time()
-            for idx in range(blocks):
-                offset = idx * BLOCK_SIZE
-                addr_stub = FLASH_BASE + offset
-                packet = make_packet(CMD_IAP_VERIFY, addr=addr_stub, data=data[offset:offset + BLOCK_SIZE])
-                ok, status = send_packet(ser, packet)
-                if not ok:
-                    if status == ST_ERR_VERIFY:
-                        print(
-                            "\n✗ VERIFY mismatch at block %d (offset 0x%08X).\n"
-                            "Flash on the device differs from the firmware image."
-                            % (idx, offset)
-                        )
-                    elif status == ST_ERR_RANGE:
-                        print("\n✗ VERIFY out of range at offset 0x%08X" % offset)
-                    else:
-                        print("\n✗ VERIFY failed at offset 0x%08X" % offset)
-                    return 1
-            print("OK (%.0f ms)" % ((time.time() - vstart) * 1000))
-        else:
-            print("▶ Verify".ljust(40), end="", flush=True)
+        try:
+            ok, status, error, failed_stage, failed_block = flash_image(
+                ser, data, do_verify, session_id, progress_supported, nonces,
+                on_progress=on_progress, on_stage=on_stage,
+            )
+        finally:
+            if pbar is not None:
+                pbar.close()
+        if not ok:
+            if failed_stage == "verify" and status == ST_ERR_VERIFY:
+                print("\n✗ VERIFY mismatch at block %d (offset 0x%08X)." % (
+                    failed_block, failed_block * BLOCK_SIZE,
+                ))
+            elif failed_stage in ("program", "verify") and failed_block is not None:
+                print("\n✗ %s failed at offset 0x%08X" % (
+                    failed_stage.capitalize(), failed_block * BLOCK_SIZE,
+                ))
+            if error:
+                print("\n✗ %s" % error)
+            return fail_with_hint(status)
+        if not do_verify:
+            print("▶ Verify".ljust(40), end="")
             print("SKIPPED (--no-verify)")
 
         # ---- 4. END (best-effort ACK: the device may already run the app) ----
@@ -251,13 +260,18 @@ def cmd_erase_only(port, baudrate):
         ser.reset_input_buffer()
         ser.reset_output_buffer()
         print("▶ Checking bootloader revision...".ljust(40), end="", flush=True)
-        probe_data, probe_err = probe_protocol_v2(ser)
+        probe_data, probe_err = connect_bootloader_v2(ser, baudrate)
         if probe_data is None:
             return fail_no_v2(probe_err)
         print("OK (rev 2)")
         print("▶ Erasing app area (WL_FLASH untouched)...".ljust(40), end="", flush=True)
-        ok, status = send_packet(ser, make_packet(CMD_IAP_ERASE), timeout=TIMEOUT_ERASE)
+        session_id = new_session_id()
+        nonces = ProgressNonce()
+        progress_supported, _progress, _error = probe_progress_support(ser, nonces)
+        ok, status, error = erase_session(ser, session_id, progress_supported, nonces)
         if not ok:
+            if error:
+                print("\n✗ %s" % error)
             return fail_with_hint(status)
         print("OK")
         send_end_best_effort(ser)
@@ -292,6 +306,12 @@ def cmd_dump(port, baudrate, filepath, addr, length):
         ser.reset_input_buffer()
         ser.reset_output_buffer()
 
+        print("▶ Checking bootloader revision...".ljust(40), end="", flush=True)
+        probe_data, probe_err = connect_bootloader_v2(ser, baudrate)
+        if probe_data is None:
+            return fail_no_v2(probe_err)
+        print("OK (rev 2)")
+
         out = bytearray()
         for a in range(addr, addr + length, BLOCK_SIZE):
             packet = make_packet(CMD_IAP_READ, addr=a)
@@ -318,7 +338,7 @@ def cmd_go(port, baudrate):
         ser.reset_input_buffer()
         ser.reset_output_buffer()
         print("▶ Checking bootloader revision...".ljust(40), end="", flush=True)
-        probe_data, probe_err = probe_protocol_v2(ser)
+        probe_data, probe_err = connect_bootloader_v2(ser, baudrate)
         if probe_data is None:
             return fail_no_v2(probe_err)
         print("OK (rev 2)")
@@ -382,7 +402,7 @@ def main():
     parser.add_argument(
         "--version",
         action="version",
-        version="%(prog)s 2.1 (protocol rev 2, WL_FLASH-safe)",
+        version=f"%(prog)s {VERSION} (protocol rev {PROTOCOL_REV}, WL_FLASH-safe)",
     )
 
     args = parser.parse_args()

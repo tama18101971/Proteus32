@@ -163,5 +163,5 @@ def test_version_prints_protocol_rev():
         capture_output=True, text=True,
     )
     assert out.returncode == 0
-    assert "2.1" in out.stdout
+    assert "2.2" in out.stdout
     assert "protocol rev 2" in out.stdout

@@ -8,18 +8,17 @@ import serial.tools.list_ports
 
 from proteus32_protocol import (
     BLOCK_SIZE,
-    CMD_IAP_ERASE,
-    CMD_IAP_PROM,
-    CMD_IAP_VERIFY,
-    FLASH_BASE,
     MAX_FLASH_SIZE,
     PROTOCOL_REV,
     ST_DICT,
     ST_ERR_VERIFY,
-    TIMEOUT_ERASE,
+    ProgressNonce,
+    flash_image,
     make_packet,
+    new_session_id,
     open_port,
     probe_protocol_v2,
+    probe_progress_support,
     send_end_best_effort,
     send_packet,
 )
@@ -237,57 +236,44 @@ class FlasherApp:
                 self.log("ERASE/END of this tool would damage WL_FLASH settings on rev 1.")
                 return
 
-            self.log("Erasing app area (WL_FLASH untouched)...")
-            erase_start = time.time()
-            ok, status = send_packet(
-                ser,
-                make_packet(CMD_IAP_ERASE),
-                timeout=TIMEOUT_ERASE,
+            nonces = ProgressNonce()
+            progress_supported, _progress, _error = probe_progress_support(ser, nonces)
+            self.log("GET_PROGRESS supported" if progress_supported else "Legacy Rev 2: READ barriers enabled")
+            session_id = new_session_id()
+            phase_started = {"program": time.time()}
+
+            def on_stage(stage):
+                if stage == "erase":
+                    self.log("Erasing app area (WL_FLASH untouched)...")
+                elif stage == "program":
+                    phase_started["program"] = time.time()
+                    self.log("Programming...")
+                elif stage == "verify":
+                    self.log("Verifying...")
+
+            def on_progress(stage, completed, total):
+                if stage == "restart":
+                    self.log("Lost Rev 2 ACK: restarting session from block 0")
+                    self.root.after(0, self.update_progress, 0)
+                elif stage == "program":
+                    self.root.after(0, self.update_progress, completed / total * 50)
+                elif stage == "verify":
+                    self.root.after(0, self.update_progress, 50 + completed / total * 50)
+
+            ok, status, error, failed_stage, failed_block = flash_image(
+                ser, data, True, session_id, progress_supported, nonces,
+                on_progress=on_progress, on_stage=on_stage,
             )
             if not ok:
-                self.log("ERROR: Erase failed: %s" % describe_status(status))
+                if failed_stage == "verify" and status == ST_ERR_VERIFY:
+                    self.log("ERROR: VERIFY mismatch at block %d (offset 0x%08X)" % (failed_block, failed_block * BLOCK_SIZE))
+                    self.log("Flash on the device differs from the firmware image")
+                else:
+                    offset = failed_block * BLOCK_SIZE if failed_block is not None else 0
+                    self.log("ERROR: %s failed at offset 0x%08X: %s" % (failed_stage, offset, error or describe_status(status)))
                 return
-            self.log(f"Erase complete ({time.time() - erase_start:.2f}s)")
 
-            self.log("Programming...")
-            prog_start = time.time()
-
-            for idx in range(blocks):
-                offset = idx * BLOCK_SIZE
-                ok, status = send_packet(
-                    ser,
-                    make_packet(CMD_IAP_PROM, data=data[offset:offset + BLOCK_SIZE]),
-                )
-                if not ok:
-                    self.log("ERROR: Programming failed at offset 0x%08X: %s" % (offset, describe_status(status)))
-                    return
-                self.root.after(0, self.update_progress, (idx + 1) / blocks * 100)
-
-            prog_time = time.time() - prog_start
-            self.log(f"Programming complete ({prog_time:.2f}s)")
-
-            self.log("Verifying...")
-            verify_start = time.time()
-
-            for idx in range(blocks):
-                offset = idx * BLOCK_SIZE
-                ok, status = send_packet(
-                    ser,
-                    make_packet(
-                        CMD_IAP_VERIFY,
-                        addr=FLASH_BASE + offset,
-                        data=data[offset:offset + BLOCK_SIZE],
-                    ),
-                )
-                if not ok:
-                    if status == ST_ERR_VERIFY:
-                        self.log("ERROR: VERIFY mismatch at block %d (offset 0x%08X)" % (idx, offset))
-                        self.log("Flash on the device differs from the firmware image")
-                    else:
-                        self.log("ERROR: VERIFY failed at offset 0x%08X: %s" % (offset, describe_status(status)))
-                    return
-
-            self.log(f"Verify complete ({time.time() - verify_start:.2f}s)")
+            self.log("Programming and verification complete")
 
             self.log("Starting application...")
             # END is sent once without retries; the ACK may be lost when the
